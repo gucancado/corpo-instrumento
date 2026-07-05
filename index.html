@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Corpo-Instrumento · synth generativo por movimento</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+<style>
+  :root{
+    --bg:#08080d; --ink:#ece9f5; --mut:#7b7a93; --line:#1c1b27;
+    --acc:#a78bfa;            /* muda em runtime conforme o acorde */
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg);color:var(--ink);
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+    overflow:hidden;-webkit-font-smoothing:antialiased}
+  .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+
+  #stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  video{display:none}
+  canvas{max-width:100%;max-height:100%;display:block;
+    filter:saturate(.85) contrast(1.02)}
+
+  /* HUD */
+  #hud{position:fixed;left:0;right:0;bottom:0;padding:14px 18px max(14px,env(safe-area-inset-bottom));
+    display:flex;gap:22px;flex-wrap:wrap;align-items:flex-end;
+    background:linear-gradient(to top,rgba(8,8,13,.92),rgba(8,8,13,0));
+    pointer-events:none;transition:opacity .4s}
+  .cell{min-width:74px}
+  .cell .k{font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
+  .cell .v{font-size:17px;margin-top:3px;color:var(--ink);font-variant-numeric:tabular-nums}
+  .cell .v small{font-size:11px;color:var(--mut)}
+  #chordCell .v{color:var(--acc);font-weight:600;transition:color .5s}
+  .bar{height:3px;margin-top:6px;border-radius:2px;background:var(--line);overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .08s linear,background .5s}
+
+  #title{position:fixed;top:max(16px,env(safe-area-inset-top));left:18px;pointer-events:none}
+  #title h1{font-size:13px;font-weight:600;letter-spacing:.02em}
+  #title p{font-size:10.5px;color:var(--mut);letter-spacing:.16em;text-transform:uppercase;margin-top:2px}
+
+  /* overlay de início */
+  #gate{position:fixed;inset:0;background:radial-gradient(120% 90% at 50% 40%,#12121d,#06060a);
+    display:flex;flex-direction:column;align-items:center;justify-content:safe center;gap:26px;text-align:center;z-index:20;
+    overflow-y:auto;-webkit-overflow-scrolling:touch;
+    padding:max(32px,env(safe-area-inset-top)) 24px max(32px,env(safe-area-inset-bottom))}
+  #gate h2{font-size:clamp(26px,5vw,42px);font-weight:600;letter-spacing:-.01em;line-height:1.05}
+  #gate h2 span{color:var(--acc)}
+  #gate .sub{max-width:440px;color:var(--mut);font-size:14px;line-height:1.6}
+  #start{pointer-events:auto;cursor:pointer;border:1px solid #2b2940;
+    background:linear-gradient(#1b1930,#15131f);color:var(--ink);
+    font-size:15px;letter-spacing:.04em;padding:15px 34px;border-radius:999px;
+    transition:.18s;box-shadow:0 0 0 0 rgba(167,139,250,.35)}
+  #start:hover{border-color:var(--acc);box-shadow:0 0 0 4px rgba(167,139,250,.12)}
+  #start:active{transform:translateY(1px)}
+  .legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 28px;
+    text-align:left;max-width:460px;margin-top:4px}
+  .legend div{font-size:12px;color:var(--mut);line-height:1.4}
+  .legend b{color:var(--ink);font-weight:500}
+  #err{color:#fb7185;font-size:13px;min-height:18px;max-width:440px}
+  #loadingMsg{color:var(--mut);font-size:12px;letter-spacing:.1em;text-transform:uppercase}
+  .hidden{display:none!important}
+  @media (max-width:560px){#hud{gap:14px}.cell{min-width:58px}}
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="cam" playsinline></video>
+  <canvas id="cv"></canvas>
+</div>
+
+<div id="title" class="hidden">
+  <h1>Corpo-Instrumento</h1>
+  <p class="mono">synth generativo · v0.1</p>
+</div>
+
+<div id="hud" class="hidden">
+  <div class="cell"><div class="k">Energia</div><div class="v mono"><span id="vEnergy">0</span></div><div class="bar"><i id="bEnergy"></i></div></div>
+  <div class="cell" id="chordCell"><div class="k">Harmonia</div><div class="v mono" id="vChord">—</div></div>
+  <div class="cell"><div class="k">Melodia</div><div class="v mono" id="vNote">—</div></div>
+  <div class="cell"><div class="k">Mão dir.</div><div class="v mono"><span id="vRight">0</span><small>%</small></div><div class="bar"><i id="bRight"></i></div></div>
+  <div class="cell"><div class="k">Eco</div><div class="v mono"><span id="vEcho">0</span><small>%</small></div><div class="bar"><i id="bEcho"></i></div></div>
+  <div class="cell"><div class="k">Espaço</div><div class="v mono"><span id="vSpace">0</span><small>%</small></div><div class="bar"><i id="bSpace"></i></div></div>
+  <div class="cell" style="pointer-events:auto;min-width:150px">
+    <div class="k">Debug energia</div>
+    <label style="display:flex;gap:6px;align-items:center;font-size:11px;color:var(--mut)">
+      <input type="checkbox" id="dbgOn"> usar slider
+    </label>
+    <input type="range" id="dbgEnergy" min="0" max="100" value="0" style="width:140px;margin-top:4px">
+  </div>
+</div>
+
+<div id="gate">
+  <div>
+    <h2>Toque música<br><span>dançando</span></h2>
+  </div>
+  <p class="sub">Uma câmera lê seu corpo; o movimento vira música eletrônica em tempo real. Quanto mais fluido o gesto, mais fluida a música. Fique num espaço com luz e onde a câmera te enquadre da cintura pra cima.</p>
+  <div class="legend">
+    <div><b>Posição horizontal</b> · troca o acorde</div>
+    <div><b>Mão direita (altura)</b> · nota da melodia</div>
+    <div><b>Mover a mão direita</b> · faz a melodia cantar</div>
+    <div><b>Energia do corpo</b> · brilho + intensidade do beat</div>
+    <div><b>Mão esquerda (altura)</b> · eco / delay</div>
+    <div><b>Distância entre as mãos</b> · tamanho do espaço (reverb)</div>
+  </div>
+  <button id="start">Ativar câmera e som</button>
+  <div id="loadingMsg" class="hidden">carregando modelo de movimento…</div>
+  <div id="err"></div>
+</div>
+
+<script type="module">
+import { FilesetResolver, PoseLandmarker }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+import { kickHit, hatHit, clapHit, shakerHit, shouldFill, ema as emaR }
+  from "./rhythm.mjs";
+
+/* ---------- elementos ---------- */
+const video = document.getElementById("cam");
+const cv = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const gate = document.getElementById("gate");
+const startBtn = document.getElementById("start");
+const errEl = document.getElementById("err");
+const loadingMsg = document.getElementById("loadingMsg");
+
+const dbgOn = document.getElementById("dbgOn");
+const dbgEnergy = document.getElementById("dbgEnergy");
+function syncDebugEnergy(){
+  if (!A) return;
+  A.debugEnergy = dbgOn.checked ? (dbgEnergy.value / 100) : null;
+}
+dbgOn.addEventListener("change", syncDebugEnergy);
+dbgEnergy.addEventListener("input", syncDebugEnergy);
+
+/* ---------- teoria musical ---------- */
+// A menor pentatônica em ~3 oitavas → melodia sempre consonante
+const SCALE = ["A2","C3","D3","E3","G3","A3","C4","D4","E4","G4","A4","C5","D5","E5","G5"];
+// progressão Am – F – C – G (i–VI–III–VII), escolhida pela posição horizontal
+const CHORDS = [
+  { name:"Am", notes:["A3","C4","E4"], bass:"A1", hue:"#a78bfa" },
+  { name:"F",  notes:["F3","A3","C4"], bass:"F1", hue:"#67e8f9" },
+  { name:"C",  notes:["C4","E4","G4"], bass:"C2", hue:"#fb7185" },
+  { name:"G",  notes:["G3","B3","D4"], bass:"G1", hue:"#fbbf24" },
+];
+
+/* ---------- estado de áudio (criado no Start) ---------- */
+let A = null;       // grafo de áudio
+// energia efetiva: slider de debug tem prioridade sobre a câmera
+function effectiveEnergy(){ return (A && A.debugEnergy != null) ? A.debugEnergy : (A ? A.energy : 0); }
+let chordIdx = -1;
+
+function buildAudio(){
+  // ---- limiter master: única saída p/ destino ----
+  const masterLimiter = new Tone.Limiter(-1).toDestination();
+
+  // ---- BUS MELÓDICO (lush) ----
+  const reverb  = new Tone.Reverb({ decay:7, wet:0.32, preDelay:0.02 }).connect(masterLimiter);
+  const filter  = new Tone.Filter({ frequency:600, type:"lowpass", rolloff:-24, Q:1 }).connect(reverb);
+  const delay   = new Tone.PingPongDelay({ delayTime:"8n.", feedback:0.18, wet:0.22 }).connect(filter);
+
+  // ---- BUS DE PERCUSSÃO (seco/punchy) ----
+  const room    = new Tone.Reverb({ decay:0.3, wet:0.06, preDelay:0.0 }).connect(masterLimiter);
+  const percBus = new Tone.Gain(1).connect(room);
+
+  // pad harmônico — sempre presente, sustenta o acorde
+  const pad = new Tone.PolySynth(Tone.Synth, {
+    maxPolyphony:8,
+    oscillator:{ type:"fatsawtooth", count:3, spread:24 },
+    envelope:{ attack:1.4, decay:0.6, sustain:0.7, release:4 },
+    volume:-22
+  }).connect(filter);
+
+  // lead — mono, com glide
+  const lead = new Tone.MonoSynth({
+    oscillator:{ type:"triangle" },
+    filter:{ Q:3, type:"lowpass" },
+    filterEnvelope:{ attack:0.06, decay:0.3, sustain:0.6, baseFrequency:400, octaves:3 },
+    envelope:{ attack:0.08, decay:0.3, sustain:0.85, release:1.4 },
+    portamento:0.12,
+    volume:-60
+  }).connect(delay);
+
+  // baixo sub — segue a raiz do acorde
+  const bass = new Tone.MonoSynth({
+    oscillator:{ type:"sine" },
+    envelope:{ attack:0.12, decay:0.3, sustain:0.9, release:1.2 },
+    volume:-16
+  }).connect(filter);
+
+  // percussão eletrônica — TUDO no bus seco
+  const kick = new Tone.MembraneSynth({ pitchDecay:0.03, octaves:6,
+    envelope:{ attack:0.001, decay:0.4, sustain:0 }, volume:-4 }).connect(percBus);
+  const hatFilt = new Tone.Filter(7000,"highpass").connect(percBus);
+  const hat = new Tone.NoiseSynth({ noise:{type:"white"},
+    envelope:{ attack:0.001, decay:0.045, sustain:0 }, volume:-20 }).connect(hatFilt);
+  const clap = new Tone.NoiseSynth({ noise:{type:"pink"},
+    envelope:{ attack:0.002, decay:0.13, sustain:0 }, volume:-22 }).connect(percBus);
+  const shakerFilt = new Tone.Filter(9000,"highpass").connect(percBus);
+  const shaker = new Tone.NoiseSynth({ noise:{type:"white"},
+    envelope:{ attack:0.001, decay:0.03, sustain:0 }, volume:-24 }).connect(shakerFilt);
+
+  // sequenciador — grade de 16 as notas, densidade contínua
+  const BPM = 90;
+  Tone.Transport.bpm.value = BPM;
+  let step = 0;
+  const beat = new Tone.Loop((time)=>{
+    const e = (A && A.debugEnergy != null) ? A.debugEnergy : (A ? A.energy : 0);
+    const ef = (A && A.debugEnergy != null) ? A.debugEnergy : (A ? A.energyFast : 0);
+
+    const k = kickHit(step, e);
+    if (k) kick.triggerAttackRelease("C1","8n", time, k.velocity);
+
+    const h = hatHit(step, e);
+    if (h) hat.triggerAttackRelease(h.open ? "8n" : "16n", time, h.velocity);
+
+    const c = clapHit(step, e);
+    if (c) clap.triggerAttackRelease("16n", time+0.001, c.velocity);
+
+    const sh = shakerHit(step, e);
+    if (sh) shaker.triggerAttackRelease("16n", time, sh.velocity);
+
+    if (shouldFill({ energyFast:ef, energySlow:e, step,
+                     lastFillStep:A ? A.lastFillStep : -999,
+                     stepsPerBar:16, margin:0.12, refractoryBars:1 })) {
+      // rolo de 4 claps subindo (32 as), com kick de pickup logo após o downbeat
+      const sub = Tone.Time("16n").toSeconds();
+      for (let i = 0; i < 4; i++) {
+        const t = time + i * sub * 0.5; // 32 as → rolo mais denso
+        const v = 0.3 + 0.15 * i;
+        clap.triggerAttackRelease("32n", t, v);
+        if (i === 3) kick.triggerAttackRelease("C1","8n", t + sub*0.5, 0.9); // pickup logo após o "1" do compasso seguinte
+      }
+      A.lastFillStep = step;
+    }
+    step++;
+  }, "16n");
+  beat.start(0);
+  Tone.Transport.start();
+
+  return { masterLimiter, reverb, filter, delay, room, percBus,
+           pad, lead, bass, kick, hat, clap, shaker,
+           energy:0, energySlow:0, energyFast:0, lastFillStep:-999,
+           leadOn:false, debugEnergy:null };
+}
+
+function setChord(i){
+  if (i===chordIdx || !A) return;
+  chordIdx = i;
+  const c = CHORDS[i];
+  A.pad.releaseAll();
+  A.pad.triggerAttack(c.notes);
+  A.bass.triggerAttack(c.bass);
+  // cor do tema acompanha a harmonia
+  document.documentElement.style.setProperty("--acc", c.hue);
+  document.getElementById("vChord").textContent = c.name;
+}
+
+/* ---------- suavização (anti-jitter = fluidez) ---------- */
+const ema = (prev,next,a)=> prev + (next-prev)*a;
+const clamp = (v,lo,hi)=> v<lo?lo:v>hi?hi:v;
+
+let sEnergy=0, sRightVel=0, sLeftH=0, sSpread=0;
+let lastPts=null, lastTs=0;
+let chordHold=0;
+
+/* índices MediaPipe Pose */
+const L = { Lsh:11, Rsh:12, Lel:13, Rel:14, Lwr:15, Rwr:16, Lhip:23, Rhip:24, nose:0 };
+const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24]];
+
+/* ---------- mapeamento movimento → som ---------- */
+function update(lm, dt){
+  if (!A) return;
+  // espelhado: x' = 1-x ; altura = 1-y
+  const px = i => 1 - lm[i].x;
+  const py = i => lm[i].y;
+  const vis = i => lm[i].visibility ?? 1;
+
+  // energia global = soma das velocidades dos membros principais
+  let energyRaw=0;
+  if (lastPts){
+    for (const i of [L.Lwr,L.Rwr,L.Lel,L.Rel,L.Lsh,L.Rsh]){
+      const dx=(1-lm[i].x)-lastPts[i].x, dy=lm[i].y-lastPts[i].y;
+      energyRaw += Math.hypot(dx,dy);
+    }
+  }
+  energyRaw = clamp(energyRaw/dt * 0.018, 0, 1);
+  sEnergy = emaR(sEnergy, energyRaw, 0.08);          // lenta → densidade
+  A.energySlow = sEnergy;
+  A.energyFast = emaR(A.energyFast, energyRaw, 0.5); // rápida → fills
+
+  // velocidade da mão direita (controla presença da melodia)
+  let rvel=0;
+  if (lastPts){
+    const dx=(1-lm[L.Rwr].x)-lastPts[L.Rwr].x, dy=lm[L.Rwr].y-lastPts[L.Rwr].y;
+    rvel = clamp(Math.hypot(dx,dy)/dt*0.04, 0, 1);
+  }
+  sRightVel = ema(sRightVel, rvel, 0.22);
+
+  // altura da mão direita → nota (escala pentatônica, com glide)
+  const rh = clamp(1 - py(L.Rwr), 0, 1);
+  const noteIdx = Math.round(rh * (SCALE.length-1));
+  const note = SCALE[noteIdx];
+
+  // altura da mão esquerda → eco
+  sLeftH = ema(sLeftH, clamp(1-py(L.Lwr),0,1), 0.15);
+  // distância entre as mãos → espaço (reverb)
+  const spread = clamp(Math.hypot(px(L.Rwr)-px(L.Lwr), py(L.Rwr)-py(L.Lwr)) * 1.3, 0, 1);
+  sSpread = ema(sSpread, spread, 0.12);
+
+  // posição horizontal do tronco → acorde (com histerese)
+  const cx = (px(L.Lsh)+px(L.Rsh)+px(L.Lhip)+px(L.Rhip))/4;
+  let target = clamp(Math.floor(cx*4),0,3);
+  if (target!==chordIdx){ chordHold++; if (chordHold>4){ setChord(target); chordHold=0; } }
+  else chordHold=0;
+
+  /* aplica nos sintetizadores */
+  A.energy = sEnergy;
+  // brilho geral
+  A.filter.frequency.rampTo(350 + sEnergy*3200, 0.12);
+  // melodia: glide na nota + volume conforme velocidade da mão (parada = silêncio)
+  if (!A.leadOn){ A.lead.triggerAttack(note); A.leadOn=true; }
+  A.lead.setNote(note);
+  const leadDb = sRightVel<0.04 ? -60 : -34 + sRightVel*26;
+  A.lead.volume.rampTo(leadDb, 0.12);
+  // eco e espaço
+  A.delay.feedback.rampTo(0.12 + sLeftH*0.46, 0.2);
+  A.reverb.wet.rampTo(0.22 + sSpread*0.34, 0.4);
+
+  /* HUD */
+  setBar("Energy", sEnergy); txt("vEnergy", Math.round(sEnergy*100));
+  setBar("Right", sRightVel); txt("vRight", Math.round(sRightVel*100));
+  setBar("Echo", sLeftH);     txt("vEcho", Math.round(sLeftH*100));
+  setBar("Space", sSpread);   txt("vSpace", Math.round(sSpread*100));
+  txt("vNote", (sRightVel<0.04 && A.leadOn) ? "·" : note);
+
+  lastPts = lm.map(p=>({x:1-p.x,y:p.y}));
+}
+const txt=(id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v;};
+const setBar=(name,v)=>{const e=document.getElementById("b"+name);if(e)e.style.width=(v*100)+"%";};
+
+/* ---------- render esqueleto + aura ---------- */
+function draw(lm){
+  const w=cv.width, h=cv.height;
+  ctx.save(); ctx.scale(-1,1); ctx.translate(-w,0);
+  ctx.drawImage(video,0,0,w,h);
+  ctx.restore();
+  // escurece o vídeo pra UI respirar
+  ctx.fillStyle="rgba(8,8,13,0.42)"; ctx.fillRect(0,0,w,h);
+
+  const acc = getComputedStyle(document.documentElement).getPropertyValue("--acc").trim() || "#a78bfa";
+
+  if (lm){
+    const X=i=>(1-lm[i].x)*w, Y=i=>lm[i].y*h;
+    // aura: respira com a energia, centrada no tronco
+    const cxp=(X(L.Lsh)+X(L.Rsh))/2, cyp=(Y(L.Lsh)+Y(L.Rsh))/2;
+    const r=80+sEnergy*260;
+    const g=ctx.createRadialGradient(cxp,cyp,0,cxp,cyp,r);
+    g.addColorStop(0, hexA(acc,0.22+sEnergy*0.3));
+    g.addColorStop(1, hexA(acc,0));
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cxp,cyp,r,0,7); ctx.fill();
+    // ossos
+    ctx.lineWidth=2.2; ctx.strokeStyle=hexA(acc,0.55); ctx.lineCap="round";
+    for (const [a,b] of BONES){
+      ctx.beginPath(); ctx.moveTo(X(a),Y(a)); ctx.lineTo(X(b),Y(b)); ctx.stroke();
+    }
+    // nós: mãos maiores (são os controladores principais)
+    const big=new Set([L.Lwr,L.Rwr]);
+    for (let i=0;i<lm.length;i++){
+      if ((lm[i].visibility??1)<0.4) continue;
+      const rad = big.has(i)? 8+sRightVel*14 : 3.4;
+      ctx.beginPath(); ctx.fillStyle=hexA(acc, big.has(i)?0.95:0.7);
+      ctx.arc(X(i),Y(i),rad,0,7); ctx.fill();
+      if (big.has(i)){ ctx.beginPath(); ctx.strokeStyle=hexA(acc,0.3);
+        ctx.lineWidth=2; ctx.arc(X(i),Y(i),rad+8,0,7); ctx.stroke(); }
+    }
+  }
+}
+function hexA(hex,a){
+  hex=hex.replace("#","");
+  const n=parseInt(hex,16), r=(n>>16)&255, g=(n>>8)&255, b=n&255;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+/* ---------- loop ---------- */
+let landmarker=null, running=false;
+function fit(){
+  const vw=video.videoWidth||1280, vh=video.videoHeight||720;
+  cv.width=vw; cv.height=vh;
+}
+function loop(){
+  if (!running) return;
+  const now=performance.now();
+  let res=null;
+  try { res = landmarker.detectForVideo(video, now); } catch(e){}
+  const lm = res && res.landmarks && res.landmarks[0];
+  if (lm){
+    const dt = Math.max((now-lastTs)/1000, 1/60);
+    update(lm, dt);
+  } else { // sem corpo: melodia descansa
+    if (A){ A.lead.volume.rampTo(-60,0.4); txt("vNote","—"); }
+  }
+  lastTs=now;
+  draw(lm);
+  requestAnimationFrame(loop);
+}
+
+/* ---------- início (gesto do usuário: libera áudio + câmera) ---------- */
+startBtn.addEventListener("click", async ()=>{
+  errEl.textContent=""; startBtn.disabled=true;
+  loadingMsg.classList.remove("hidden");
+  try{
+    await Tone.start();                          // desbloqueia o áudio
+    // câmera
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video:{ facingMode:"user", width:{ideal:1280}, height:{ideal:720} }, audio:false });
+    video.srcObject=stream; await video.play(); fit();
+    // modelo de pose (lite = leve, roda em notebook sem GPU forte)
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker = await PoseLandmarker.createFromOptions(vision, {
+      baseOptions:{
+        modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+        delegate:"GPU" },
+      runningMode:"VIDEO", numPoses:1 });
+
+    A = buildAudio();
+    syncDebugEnergy();
+    setChord(0);
+    running=true; lastTs=performance.now();
+    gate.classList.add("hidden");
+    document.getElementById("title").classList.remove("hidden");
+    document.getElementById("hud").classList.remove("hidden");
+    loop();
+  }catch(e){
+    loadingMsg.classList.add("hidden"); startBtn.disabled=false;
+    errEl.textContent = (e && e.name==="NotAllowedError")
+      ? "Permissão de câmera negada. Libere a câmera pra este site e tente de novo."
+      : "Não consegui iniciar: "+(e?.message||e)+". Use Chrome e abra via http://localhost ou https.";
+    console.error(e);
+  }
+});
+
+window.addEventListener("resize", fit);
+</script>
+</body>
+</html>
